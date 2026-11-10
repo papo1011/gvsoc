@@ -28,13 +28,13 @@ DRAMSys/src/simulator/simulator/dramsys_lib.cpp:
 	echo "DRAMSys setup done"
 
 DRAMSys/build/lib/libDRAMSys_Simulator.so: $(CMAKE) DRAMSys/src/simulator/simulator/dramsys_lib.cpp
-	cd DRAMSys && mkdir build
+	cd DRAMSys && mkdir -p build
 	cd DRAMSys/build && \
 	$(CMAKE) \
 	-DCMAKE_CXX_FLAGS=-fPIC \
 	-DCMAKE_C_FLAGS=-fPIC \
 	-D DRAMSYS_WITH_DRAMPOWER=ON .. && \
-	make
+	$(MAKE)
 
 build: DRAMSys/build/lib/libDRAMSys_Simulator.so
 

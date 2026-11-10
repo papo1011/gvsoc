@@ -2052,3 +2052,175 @@ GVSOC should first be compiled for rv64 with this command: ::
 THe Linux kernel can be taken from cva6 sdk, and the following command run from it: ::
 
     gvsoc --target=rv64 --binary install64/spike_fw_payload.elf  run
+
+
+19 - How to use DRAM
+....................
+
+This is a standalone tutorial: no previous tutorial, including tutorial 18, is required.
+We will connect a RISC-V core to a DRAM model, write and read data from a simulated C
+application, and observe the timing of the accesses.
+
+The tutorial is located here: docs/developer/tutorials/19_how_to_use_dram
+
+The solution is under directory *solution*. We can either follow the steps below to complete
+*my_system.py*, or copy the solution with *make prepare*.
+
+The supplied *my_system.py* already contains the core, a clock, an interconnect and an ELF
+loader. It also provides 1 MiB of local memory at address zero for the application, stack and
+runtime. Your task is to add a separate DRAM region at *0x80000000*. The runtime and linker
+script are supplied in *docs/developer/tutorials/utils*; you do not need to create them.
+
+Prepare the tutorial automatically
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+From the repository root, enter the tutorial directory and run the setup command: ::
+
+    cd docs/developer/tutorials/19_how_to_use_dram
+
+On Ubuntu 24.04, this installs any missing build tools, prepares an isolated Python
+environment, and builds SystemC, DRAMSys and GVSoC. It may ask for your sudo password to
+install missing system packages. The first run needs internet access and can take several
+minutes. It leaves *my_system.py* unchanged, ready for you to complete the exercise.
+
+Run setup once per checkout. The tutorial's Makefile loads the environment automatically,
+including in new terminals: you do not need to activate Python or source any setup script.
+Dependencies and build products are ignored by Git. You can rerun *bash setup.sh* after an
+interrupted installation.
+
+Step 1: Complete the DRAM connection
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Open *docs/developer/tutorials/19_how_to_use_dram/my_system.py*. It is the starter model:
+the application cannot access DRAM until you add the connection described below. If you want
+to run the completed example first, skip to step 2 and use the supplied-solution commands.
+
+First, we need to import the DRAM component in *my_system.py*:
+
+.. code-block:: python
+
+    import memory.dramsys
+
+Then, in *Soc.__init__*, find the TODO comment after the local-memory mapping and before
+the creation of *host*. Replace that comment with the DRAM instance and the binding below.
+Start by instantiating the DRAM:
+
+.. code-block:: python
+
+    dram = memory.dramsys.Dramsys(self, 'dram')
+    dram.add_properties({'dram-type': 'hbm2'})
+
+The default type is *hbm2*, which models one HBM2 channel. We set the property on this instance
+so that we can select another type without modifying the shared component in
+*core/models/memory/dramsys.py*. The other supported types are *ddr3*, *ddr4* and *lpddr4*.
+
+The component declares the property *require_systemc*, which tells the runner to use SystemC
+for this simulation. Its configuration files select the memory specification, address mapping
+and memory controller parameters.
+
+Now we can connect the DRAM input to the interconnect:
+
+.. code-block:: python
+
+    ico.o_MAP(gvsoc.systree.SlaveItf(dram, 'input', signature='io'),
+        'dram', base=0x80000000, size=0x00100000, rm_base=True)
+
+The DRAM component exposes an *input* port but does not provide an *i_INPUT()* helper, so we
+describe the slave interface explicitly. The *rm_base* argument subtracts *0x80000000* from
+the address before forwarding the request. An access to *0x80000004* therefore reaches the
+DRAM model at offset *4*.
+
+The size in this mapping exposes a 1 MiB window of the DRAM. It does not change the capacity
+of the DRAMSys configuration. The local memory remains mapped at *0x00000000* with the same
+size. The supplied core and ELF loader already connect to the interconnect, so their bindings
+do not need to change.
+
+Our existing clock binding connects the whole *Soc* to the 100 MHz clock domain. The DRAM
+component inherits this clock along with the other components. DRAM device timings are
+specified separately in the DRAMSys configuration.
+
+The application in *main.c* writes a pattern to the DRAM and reads it back:
+
+.. code-block:: c
+
+    volatile uint32_t *dram = (volatile uint32_t *)DRAM_BASE;
+
+    for (int i = 0; i < NB_WORDS; i++)
+    {
+        dram[i] = 0x12340000U + i;
+    }
+
+    for (int i = 0; i < NB_WORDS; i++)
+    {
+        uint32_t value = dram[i];
+        uint32_t expected = 0x12340000U + i;
+
+        if (value != expected)
+        {
+            printf("DRAM mismatch at word %d: expected 0x%x, got 0x%x\n",
+                i, expected, value);
+            return 1;
+        }
+    }
+
+*DRAM_BASE* is *0x80000000* and *NB_WORDS* is *32*. The *volatile* qualifier makes sure that
+the compiler emits the memory accesses. There is no data cache in this system, so each access
+goes through the interconnect to the DRAM model.
+
+The wrapper translates accesses into aligned 64-byte DRAM requests and uses byte strobes for
+partial writes. Reads complete asynchronously, so the core waits for the response. Writes
+can be acknowledged when accepted, while the DRAM transaction completes later. The wrapper
+also handles backpressure when DRAMSys cannot accept a request immediately.
+
+Step 2: Build and run the application
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+After completing *my_system.py*, compile and run the C application from the tutorial
+directory: ::
+
+    make all run
+
+If we want to use the supplied solution directly, we can instead run: ::
+
+    make prepare
+    make all run
+
+*make prepare* overwrites *my_system.py* with the supplied solution. Skip this step if you
+want to implement the DRAM connection yourself. The starter system has no DRAM mapping, so
+running it before completing the exercise fails because *0x80000000* is not mapped.
+
+Setup has already compiled the simulator with the components needed for this exercise.
+*make all* builds the RISC-V executable *build/test* from *main.c*. *make run* loads that
+executable into the simulated machine and starts execution. After changing the C program,
+use *make all run* again. If you extend the system with other components beyond this
+exercise, use *make gvsoc* to rebuild the simulator before running it.
+
+The application should print: ::
+
+    DRAM test passed (32 words)
+
+Step 3: Observe the accesses and change the DRAM type
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+We can activate the DRAM and instruction traces to see how the accesses are handled: ::
+
+    make run runner_args="--trace=dram --trace=insn"
+
+The DRAM trace shows local offsets, request sizes, read or write direction, and response
+callbacks. For example, the first application write reaches the DRAM at offset zero with
+size four. The instruction trace lets us relate these requests to the application's stores
+and loads. Compare the simulated timestamps of a read request and its response callback
+to observe the time spent waiting for DRAM. Timestamps are in picoseconds. The generic core
+used here does not implement a running *rdcycle* counter, so this example uses trace timestamps
+instead of reporting a cycle count.
+
+We can also select another DRAM type at run time: ::
+
+    make run runner_args="--config-opt=**/dram/dram-type=ddr4"
+
+The data verification should still pass, while the timing may change. To compare *hbm2*,
+*ddr3*, *ddr4* and *lpddr4*, enable the traces for each configuration and compare request and
+response timestamps using the same application.
+
+A *testset.cfg* is provided for the tutorial test suite. Setting *GVSOC_TEST_DRAMSYS=1*
+includes this test; it runs setup before building and running the supplied solution.

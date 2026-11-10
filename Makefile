@@ -39,60 +39,44 @@ clean:
 ## 				Make Targets for DRAMSys Integration 				##
 ######################################################################
 
-SYSTEMC_VERSION := 2.3.3
+SYSTEMC_VERSION := 2.3.4
 SYSTEMC_GIT_URL := https://github.com/accellera-official/systemc.git
-SYSTEMC_INSTALL_DIR := $(PWD)/third_party/systemc_install
+SYSTEMC_INSTALL_DIR := $(CURDIR)/third_party/systemc_install
 
 drmasys_apply_patch:
 	git submodule update --init --recursive
-	if cd core && git apply --check ../add_dramsyslib_patches/gvsoc_core.patch; then \
+	if cd core && git apply --check ../add_dramsyslib_patches/gvsoc_core.patch 2>/dev/null; then \
 		git apply ../add_dramsyslib_patches/gvsoc_core.patch;\
 	fi
-	if cd pulp && git apply --check ../add_dramsyslib_patches/gvsoc_pulp.patch; then \
+	if cd pulp && git apply --check ../add_dramsyslib_patches/gvsoc_pulp.patch 2>/dev/null; then \
 		git apply ../add_dramsyslib_patches/gvsoc_pulp.patch;\
 	fi
 
 
-build-systemc: third_party/systemc_install/lib64/libsystemc.so
+build-systemc: third_party/systemc_install/lib64/libsystemc.so.$(SYSTEMC_VERSION)
 
-third_party/systemc_install/lib64/libsystemc.so:
+third_party/systemc_install/lib64/libsystemc.so.$(SYSTEMC_VERSION):
 	mkdir -p $(SYSTEMC_INSTALL_DIR)
 	cd third_party && \
-	git clone $(SYSTEMC_GIT_URL) && \
+	if [ ! -d systemc ]; then git clone $(SYSTEMC_GIT_URL); fi && \
 	cd systemc && git fetch --tags && git checkout $(SYSTEMC_VERSION) && \
-	mkdir build && cd build && \
+	mkdir -p build && cd build && \
 	$(CMAKE) -DCMAKE_CXX_STANDARD=17 -DCMAKE_INSTALL_PREFIX=$(SYSTEMC_INSTALL_DIR) -DCMAKE_INSTALL_LIBDIR=lib64 .. && \
-	make && make install
+	$(MAKE) && $(MAKE) install
 
 build-dramsys: build-systemc third_party/DRAMSys/libDRAMSys_Simulator.so
 
-third_party/DRAMSys/libDRAMSys_Simulator.so:
+third_party/DRAMSys/libDRAMSys_Simulator.so: third_party/systemc_install/lib64/libsystemc.so.$(SYSTEMC_VERSION)
+	SYSTEMC_HOME=$(SYSTEMC_INSTALL_DIR) $(MAKE) -C add_dramsyslib_patches/build_dynlib_from_github_dramsys5 \
+		CMAKE="$(shell command -v $(CMAKE))" all
 	mkdir -p third_party/DRAMSys
-	cp add_dramsyslib_patches/libDRAMSys_Simulator.so third_party/DRAMSys/
-	echo "Check Library Functionality"
-	cd add_dramsyslib_patches/build_dynlib_from_github_dramsys5/dynamic_load/ && \
-	gcc main.c -ldl
-	@if add_dramsyslib_patches/build_dynlib_from_github_dramsys5/dynamic_load/a.out ; then \
-        echo "Test libaray succeeded"; \
-		rm add_dramsyslib_patches/build_dynlib_from_github_dramsys5/dynamic_load/a.out; \
-		rm DRAMSysRecordable* ; \
-    else \
-		rm add_dramsyslib_patches/build_dynlib_from_github_dramsys5/dynamic_load/a.out; \
-		rm third_party/DRAMSys/libDRAMSys_Simulator.so; \
-		echo "Test libaray failed, We need to rebuild the library, tasks around 40 min"; \
-		echo -n "Do you want to proceed? (y/n) "; \
-		read -t 30 -r user_input; \
-		if [ "$$user_input" = "n" ]; then echo "oops, I see, your time is precious, see you next time"; exit 1; fi; \
-		echo "Go Go Go!" ; \
-		cd add_dramsyslib_patches/build_dynlib_from_github_dramsys5 && make all; \
-		cp DRAMSys/build/lib/libDRAMSys_Simulator.so ../../third_party/DRAMSys/ ; \
-		make clean; \
-    fi
+	cp add_dramsyslib_patches/build_dynlib_from_github_dramsys5/DRAMSys/build/lib/libDRAMSys_Simulator.so third_party/DRAMSys/
 
-build-configs: core/models/memory/dramsys_configs
+build-configs: core/models/memory/dramsys_configs/.gitignore
 
-core/models/memory/dramsys_configs:
+core/models/memory/dramsys_configs/.gitignore:
 	cp -rf add_dramsyslib_patches/dramsys_configs core/models/memory/
+	printf '*\n' > $@
 
 dramsys_preparation: drmasys_apply_patch build-systemc build-dramsys build-configs
 
